@@ -8043,6 +8043,10 @@ ${shine(76, 54, 10)}</g>`,
         if (P.boosts.coin > 0) { coins *= 2; P.boosts.coin-- }
         const lv1 = level(); let reward = 0;
         for (let l = lv0 + 1; l <= lv1; l++) reward += lvReward(l);
+        // at most 50 coins in any few seconds (the database checks this too)
+        const now = Date.now(); window.__recent = (window.__recent || []).filter(r => now - r[0] < 6000);
+        const left = Math.max(0, 50 - window.__recent.reduce((a, r) => a + r[1], 0));
+        coins = Math.min(coins, left); reward = Math.min(reward, left - coins); window.__recent.push([now, coins + reward]);
         P.coins += coins + reward; P.lifeCoins = (P.lifeCoins || 0) + coins + reward; save();
         window.__gain = { coins, reward, lv: lv1 > lv0 ? lv1 : 0 };
         toast('🪙 +' + (coins + reward));
@@ -8434,9 +8438,22 @@ ${shine(76, 54, 10)}</g>`,
             return _over.call(api, o, restart);
           };
           let t = 0;
-          const _set = store.set.bind(store); store.set = function (k, v) { _set(k, v); if (k !== 'profile') return; clearTimeout(t); t = setTimeout(() => sb.from('players').upsert({ id: uid, name: P.name, coins: P.coins, xp: P.xp, data: P, updated_at: new Date() }).then(() => { }), 800) };
-          const { data } = await sb.from('players').select('data').eq('id', uid).maybeSingle();
-          if (data && data.data && data.data.xp > P.xp) { Object.assign(P, data.data); save(); renderHome() }
+          const _set = store.set.bind(store);
+          const push = () => sb.from('players').upsert({ id: uid, name: P.name, coins: P.coins, xp: P.xp, data: P, updated_at: new Date() });
+          const pull = async () => (await sb.from('players').select('data').eq('id', uid).maybeSingle()).data;
+          const use = d => { Object.assign(P, d); _set('profile', P); renderHome() };
+          // If Supabase rejects the numbers, go back to the last accepted ones
+          const sync = async () => {
+            const r = await push();
+            if (!r.error) return;
+            if (!r.error.message.includes('Cheat')) return say('profile not saved: ' + r.error.message);
+            const row = await pull();
+            if (row && row.data) use(row.data);
+            say('coins/XP change rejected');
+          };
+          store.set = function (k, v) { _set(k, v); if (k !== 'profile') return; clearTimeout(t); t = setTimeout(sync, 800) };
+          const row = await pull();
+          if (row && row.data && row.data.xp > P.xp) use(row.data); else await sync();
           window.topScores = async (game, lower) => (await sb.from('scores').select('name,score').eq('game_id', game).order('score', { ascending: !!lower }).limit(10)).data;
           console.log('Supabase connected'); say('connected ✓', true);
         } catch (e) { console.warn('Supabase unavailable, using local save', e); say(e.message) }
