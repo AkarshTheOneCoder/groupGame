@@ -8412,16 +8412,25 @@ ${shine(76, 54, 10)}</g>`,
     (function () {
       const SUPABASE_URL = 'https://rieaogxagvtlstutgbqd.supabase.co', SUPABASE_KEY = 'sb_publishable_wvD_wA7LKqDeqfPOtqLM6w_KM5CuDu1';
       if (!/^https:\/\/.+\.supabase\.co/.test(SUPABASE_URL) || SUPABASE_KEY.startsWith('YOUR_')) return;
-      const sd = document.createElement('script'); sd.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js';
+      // Shows the database status on screen
+      const say = (text, ok) => {
+        let n = document.getElementById('dbStatus');
+        if (!n) { n = document.createElement('div'); n.id = 'dbStatus'; n.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99999;max-width:90vw;padding:8px 12px;border-radius:8px;font:14px sans-serif;color:#fff;cursor:pointer'; n.onclick = () => n.remove(); document.body.append(n) }
+        n.style.background = ok ? '#157f3b' : '#b3261e'; n.textContent = 'Database: ' + text;
+      };
+      const sd = document.createElement('script');
+      sd.onerror = () => say('could not load Supabase. Check your internet or ad blocker.'); sd.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js';
       sd.onload = async () => {
         try {
           const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
           let { data: { session } } = await sb.auth.getSession();
-          if (!session) session = (await sb.auth.signInAnonymously()).data.session;
-          if (!session) return;
+          if (!session) { const r = await sb.auth.signInAnonymously(); if (r.error) return say('sign-in failed: ' + r.error.message); session = r.data.session }
+          if (!session) return say('sign-in failed: no session');
+          const check = await sb.from('scores').select('id').limit(1);
+          if (check.error) return say('table problem: ' + check.error.message);
           const uid = session.user.id, _over = api.over;
           api.over = function (o, restart) {
-            if (!o.group && typeof o.score === 'number' && cur) sb.from('scores').insert({ name: P.name || 'Player', game_id: cur.id, score: o.score }).then(() => { });
+            if (!o.group && typeof o.score === 'number' && cur) sb.from('scores').insert({ name: P.name || 'Player', game_id: cur.id, score: o.score }).then(r => r.error ? say('score not saved: ' + r.error.message) : say('score saved ✓', true));
             return _over.call(api, o, restart);
           };
           let t = 0;
@@ -8429,8 +8438,8 @@ ${shine(76, 54, 10)}</g>`,
           const { data } = await sb.from('players').select('data').eq('id', uid).maybeSingle();
           if (data && data.data && data.data.xp > P.xp) { Object.assign(P, data.data); save(); renderHome() }
           window.topScores = async (game, lower) => (await sb.from('scores').select('name,score').eq('game_id', game).order('score', { ascending: !!lower }).limit(10)).data;
-          console.log('Supabase connected');
-        } catch (e) { console.warn('Supabase unavailable, using local save', e) }
+          console.log('Supabase connected'); say('connected ✓', true);
+        } catch (e) { console.warn('Supabase unavailable, using local save', e); say(e.message) }
       };
       document.head.append(sd);
     })();
