@@ -3453,22 +3453,85 @@
         box.innerHTML = `<div class="lbrank">${r.rank ? (r.rank === 1 ? '👑 #1' : '🏅 #' + r.rank) + ' on the ' + esc(g.name) + ' leaderboard' : 'Outside the top 10. Keep going!'}</div>`;
         btn.parentNode.insertBefore(box, btn);
       };
-      function lbRows(k) {
-        if (k === 'all') {
-          const pts = {}; GAMES.filter(g => !g.group).forEach(g => LB.get(g.id).forEach((e, i) => { pts[e.n] = (pts[e.n] || 0) + 10 - i }));
-          return Object.entries(pts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([n, p]) => ({ n, v: p + ' pts' }))
-        }
-        const g = GAMES.find(x => x.id === k); return LB.get(k).map(e => ({ n: e.n, v: fmt(g, e.s) }))
+      /* ===== Leaderboard v2: worldwide scores (database) + this-device fallback ===== */
+      const LBX = window.LBX = { sb: null, scope: 'world', cache: {} };
+      const lc = v => String(v == null ? '' : v).trim().toLowerCase();
+      if (!document.getElementById('lbx-css')) {
+        const st = document.createElement('style'); st.id = 'lbx-css';
+        st.textContent = `.lbscope{display:flex;gap:6px;margin:0 0 10px}.lbscope button{flex:1;padding:9px 10px;border-radius:12px;border:1px solid var(--edge);background:var(--glass);color:var(--ink);font:800 14px Nunito,sans-serif;cursor:pointer}.lbscope button.on{box-shadow:0 0 0 2px var(--purple);background:color-mix(in srgb,var(--purple) 22%,var(--glass))}.lbnote{font:700 13px Nunito,sans-serif;opacity:.8;margin:2px 0 10px}.lbnote.bad{color:#ff8a80;opacity:1}.lbyou{font:800 14px Nunito,sans-serif;margin:8px 0 4px}.lbskel{height:40px;border-radius:14px;background:var(--glass);border:1px solid var(--edge);margin-bottom:6px;opacity:.55;animation:lbp 1s infinite alternate}@keyframes lbp{to{opacity:.2}}.lbretry{margin:6px 0 10px}`;
+        document.head.appendChild(st);
       }
-      function openLB(k) {
-        const solo = GAMES.filter(g => !g.group), g = solo.find(x => x.id === k), rows = lbRows(k), medal = ['🥇', '🥈', '🥉'];
+      /* best score per player, best 10 of the world, for one game */
+      async function worldTop(g, force) {
+        const c = LBX.cache[g.id];
+        if (!force && c && Date.now() - c.t < 15000) return c.rows;
+        if (!LBX.sb) throw new Error('not connected');
+        const r = await LBX.sb.from('scores').select('name,score').eq('game_id', g.id).order('score', { ascending: !!g.lower }).limit(300);
+        if (r.error) throw new Error(r.error.message);
+        const seen = new Set(), rows = [];
+        for (const e of r.data || []) {
+          const sc = Number(e.score), k = lc(e.name || 'Player');
+          if (!isFinite(sc) || seen.has(k)) continue;
+          seen.add(k); rows.push({ n: String(e.name || 'Player'), s: sc }); if (rows.length >= 10) break;
+        }
+        LBX.cache[g.id] = { t: Date.now(), rows }; return rows;
+      }
+      /* after a round is saved, say where it ranks worldwide on the game-over card */
+      LBX.saved = async (g, score) => {
+        try {
+          const rows = await worldTop(g, true), me = lc(P.name || 'Player'), i = rows.findIndex(r => lc(r.n) === me);
+          const el = document.querySelector('#modal .lbrank'); if (!el || el.dataset.w) return; el.dataset.w = 1;
+          const w = document.createElement('div'); w.textContent = i < 0 ? '🌍 Outside the world top 10' : '🌍 #' + (i + 1) + ' in the world'; el.appendChild(w);
+        } catch (e) { }
+      };
+      /* rows for one tab: [{n, v}] */
+      async function lbRows(k, scope) {
+        const solo = GAMES.filter(g => !g.group), pts = {};
+        if (scope === 'world') {
+          if (k === 'all') {
+            const lists = await Promise.all(solo.map(g => worldTop(g)));
+            lists.forEach(l => l.forEach((e, i) => { const key = lc(e.n); (pts[key] = pts[key] || { n: e.n, p: 0 }).p += 10 - i }));
+            return Object.values(pts).sort((x, y) => y.p - x.p).slice(0, 10).map(e => ({ n: e.n, v: e.p + ' pts' }));
+          }
+          const g = solo.find(x => x.id === k); return (await worldTop(g)).map(e => ({ n: e.n, v: fmt(g, e.s) }));
+        }
+        if (k === 'all') {
+          solo.forEach(g => LB.get(g.id).forEach((e, i) => { const key = lc(e.n); (pts[key] = pts[key] || { n: e.n, p: 0 }).p += 10 - i }));
+          return Object.values(pts).sort((x, y) => y.p - x.p).slice(0, 10).map(e => ({ n: e.n, v: e.p + ' pts' }));
+        }
+        const g = solo.find(x => x.id === k); return LB.get(k).map(e => ({ n: e.n, v: fmt(g, e.s) }));
+      }
+      let lbToken = 0;
+      function openLB(k, scope) {
+        const online = !!LBX.sb; scope = online ? (scope || LBX.scope || 'world') : 'device'; LBX.scope = scope;
+        const my = ++lbToken, solo = GAMES.filter(g => !g.group), g = solo.find(x => x.id === k), medal = ['🥇', '🥈', '🥉'];
         modal(`<h3>Leaderboard</h3><p>${g ? esc(g.icon + ' ' + g.name) + (g.lower ? ' · lower is better' : ' · top 10') : 'Overall ranking · points from every game'}</p>
+    ${online ? `<div class="lbscope"><button data-s="world" class="${scope === 'world' ? 'on' : ''}">🌍 World</button><button data-s="device" class="${scope === 'device' ? 'on' : ''}">📱 This device</button></div>` : '<div class="lbnote">Showing scores saved on this device. The online board is not connected.</div>'}
     <div class="lbtabs"><button data-k="all" class="${g ? '' : 'on'}" aria-label="Overall">🏆</button>${solo.map(x => `<button data-k="${x.id}" class="${x === g ? 'on' : ''}" aria-label="${esc(x.name)}">${x.icon}</button>`).join('')}</div>
-    <div>${rows.length ? rows.map((r, i) => `<div class="lbrow${r.n === P.name ? ' me' : ''}"><span class="pos">${medal[i] || i + 1}</span><span class="nm">${esc(r.n)}</span><b>${esc(r.v)}</b></div>`).join('') : '<p>No scores yet. Play a round to claim the first spot!</p>'}</div>
+    <div id="lbList"><div class="lbskel"></div><div class="lbskel"></div><div class="lbskel"></div></div>
     <div class="nlab">Playing as</div><input class="nameIn" maxlength="14" aria-label="Your name"><button class="btn" id="oClose">Close</button>`);
-        const inp = $('#modal .nameIn'); inp.value = P.name || 'Player'; inp.onchange = () => { P.name = cleanName(inp.value); inp.value = P.name; save() };
-        $('#modal').querySelectorAll('.lbtabs button').forEach(b => b.onclick = () => openLB(b.dataset.k));
+        const inp = $('#modal .nameIn'); inp.value = P.name || 'Player';
+        inp.onchange = () => { P.name = cleanName(inp.value); inp.value = P.name; save(); paintList() };
+        $('#modal').querySelectorAll('.lbtabs button').forEach(b => b.onclick = () => openLB(b.dataset.k, scope));
+        $('#modal').querySelectorAll('.lbscope button').forEach(b => b.onclick = () => openLB(k, b.dataset.s));
         $('#oClose').onclick = closeModal;
+        const box = () => { const el = document.getElementById('lbList'); return el && my === lbToken && !$('#overlay').hidden ? el : null };
+        const draw = (rows, note, bad) => {
+          const el = box(); if (!el) return; const me = lc(P.name || 'Player');
+          let h = note ? `<div class="lbnote${bad ? ' bad' : ''}">${esc(note)}</div>` : '';
+          h += rows.length ? rows.map((r, i) => `<div class="lbrow${lc(r.n) === me ? ' me' : ''}"><span class="pos">${medal[i] || i + 1}</span><span class="nm">${esc(r.n)}</span><b>${esc(r.v)}</b></div>`).join('') : '<p>No scores yet. Play a round to claim the first spot!</p>';
+          if (g) { const bst = getBest(g); if (bst != null) h += `<div class="lbyou">Your best: ${esc(fmt(g, bst))}</div>` }
+          el.innerHTML = h;
+        };
+        function paintList() {
+          lbRows(k, scope).then(rows => draw(rows)).catch(err => {
+            lbRows(k, 'device').then(rows => {
+              draw(rows, 'Could not reach the online board (' + err.message + '). Showing this device instead.', true);
+              const el = box(); if (el) { const rb = document.createElement('button'); rb.className = 'btn ghost lbretry'; rb.textContent = '↻ Try again'; rb.onclick = () => { LBX.cache = {}; openLB(k, scope) }; el.prepend(rb) }
+            });
+          });
+        }
+        paintList();
       }
       $('#lbBtn').onclick = () => openLB('all');
     })();
@@ -8433,8 +8496,16 @@ ${shine(76, 54, 10)}</g>`,
           const check = await sb.from('scores').select('id').limit(1);
           if (check.error) return say('table problem: ' + check.error.message);
           const uid = session.user.id, _over = api.over;
+          if (window.LBX) window.LBX.sb = sb;
           api.over = function (o, restart) {
-            if (!o.group && typeof o.score === 'number' && cur) sb.from('scores').insert({ name: P.name || 'Player', game_id: cur.id, score: o.score }).then(r => r.error ? say('score not saved: ' + r.error.message) : say('score saved ✓', true));
+            const g = cur;
+            if (!o.group && typeof o.score === 'number' && isFinite(o.score) && g && (g.lower || o.score > 0)) {
+              const nm = ((P.name || 'Player') + '').trim().slice(0, 14) || 'Player';
+              sb.from('scores').insert({ name: nm, game_id: g.id, score: o.score }).then(r => {
+                if (r.error) return say('score not saved: ' + r.error.message);
+                if (window.LBX) { window.LBX.cache = {}; window.LBX.saved(g, o.score) }
+              });
+            }
             return _over.call(api, o, restart);
           };
           let t = 0;
